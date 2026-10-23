@@ -1,5 +1,3 @@
-# SQS
-
 서비스끼리 비동기로 메시지를 주고받는 큐 10개와 각 큐의 DLQ, 그리고 EventBridge Scheduler 가 쓰는 DLQ 하나를 만듭니다. 큐와 DLQ 한 쌍은 모듈 하나가 만듭니다.
 
 코드는 [`terraform/aws/sqs/grandis-nova/ap-northeast-2`](https://github.com/Grandis-2/nova-infra/blob/main/terraform/aws/sqs/grandis-nova/ap-northeast-2)와 [`terraform/aws/sqs/_modules/queue`](https://github.com/Grandis-2/nova-infra/blob/main/terraform/aws/sqs/_modules/queue)에 있습니다.
@@ -30,29 +28,29 @@ worker 가 자기가 받는 큐에 보내기도 하는 것은 재시도 때문�
 
 ## 설계 결정
 
-### FIFO 가 아닌 표준 큐를 씁니다
+### 표준 큐
 
 메시지는 적어도 한 번 전달되고 순서는 보장되지 않습니다. 그래서 받는 쪽이 중복과 순서 뒤바뀜을 견뎌야 합니다. 보내는 서비스는 아웃박스 테이블에 먼저 쓰고 릴레이가 SQS 로 보내므로, 커밋된 이벤트가 사라지지는 않습니다. 대신 릴레이가 같은 이벤트를 두 번 보낼 수 있으므로 중복은 받는 쪽에서 거릅니다.
 
-### 큐 이름에 환경 접두사를 붙이지 않습니다
+### 큐 이름
 
 백엔드 설정에 큐 이름이 논리 이름 그대로 적혀 있고, 계정과 리전마다 환경이 하나뿐이라 이름이 겹칠 일이 없습니다. 그래서 다른 리소스와 달리 `nova-prod-` 접두사를 붙이지 않습니다.
 
-### 가시성 시간은 대부분 소비자가 직접 정합니다
+### 가시성 시간
 
 큐에 설정된 360초는 최대 처리 시간의 두 배쯤으로 잡은 기본값입니다. 실제로는 preorder 와 order 가 수신할 때 5분을 주고, worker 는 재시도 간격만큼 가시성 시간을 늘립니다. 큐의 값은 이런 지정이 없는 소비자를 위한 것입니다.
 
-### 5회 수신에 실패한 메시지는 DLQ 로 보내 14일 보관합니다
+### DLQ
 
 처리할 수 없는 메시지 하나가 계속 되돌아오면 소비자가 그 메시지에 붙잡힙니다. 그래서 모든 큐에 DLQ 를 붙였습니다. 실패 원인은 대개 DB 장애이므로, 5회를 다시 받는 데 걸리는 시간(preorder 약 6~12분, order 약 7분)이 DB 장애 조치 시간보다 길도록 맞췄습니다. DLQ 는 원인을 찾아 고친 뒤 다시 흘릴 시간을 벌기 위해 최대치인 14일 동안 보관합니다. 각 DLQ 는 자기 원본 큐로만 다시 흘릴 수 있게 묶여 있어서, 콘솔의 redrive 기능을 바로 쓸 수 있습니다.
 
-scheduler DLQ 에는 원본 큐가 없습니다. [Scheduler](aws-scheduler)가 RunTask 호출을 재시도한 끝에 실패하면 이곳에 넣습니다.
+scheduler DLQ 에는 원본 큐가 없습니다. [Scheduler](32-scheduler-배치-일정)가 RunTask 호출을 재시도한 끝에 실패하면 이곳에 넣습니다.
 
 ## 다른 스택과의 관계
 
-이 스택은 다른 스택의 상태를 읽지 않습니다. [IAM](aws-iam) 스택은 각 서비스의 `service.yml` 에 적힌 `queues` 를 보고 이 스택의 큐에 대한 권한을 태스크 역할에 줍니다. [ECS](aws-ecs)는 worker 의 적체 기반 증설에 큐 이름을 쓰고, Scheduler 는 scheduler DLQ 를 씁니다.
+이 스택은 다른 스택의 상태를 읽지 않습니다. [IAM](12-iam-역할과-권한) 스택은 각 서비스의 `service.yml` 에 적힌 `queues` 를 보고 이 스택의 큐에 대한 권한을 태스크 역할에 줍니다. [ECS](30-ecs-클러스터와-서비스)는 worker 의 적체 기반 증설에 큐 이름을 쓰고, Scheduler 는 scheduler DLQ 를 씁니다.
 
-[CloudWatch 모니터링](monitoring-cloudwatch) 스택은 큐마다 경보 두 개를 만듭니다. 가장 오래된 메시지가 10분 동안 기준(기본 300초)을 넘으면 적체 경보가, DLQ 에 메시지가 한 건이라도 들어오면 DLQ 경보가 울립니다. 일부러 늦게 다시 보내는 큐는 적체 기준을 길게 잡았습니다. `preorder-register` 와 `preorder-cancel` 은 1200초, `draw-register` 는 7200초입니다.
+[CloudWatch 모니터링](60-cloudwatch-경보) 스택은 큐마다 경보 두 개를 만듭니다. 가장 오래된 메시지가 10분 동안 기준(기본 300초)을 넘으면 적체 경보가, DLQ 에 메시지가 한 건이라도 들어오면 DLQ 경보가 울립니다. 일부러 늦게 다시 보내는 큐는 적체 기준을 길게 잡았습니다. `preorder-register` 와 `preorder-cancel` 은 1200초, `draw-register` 는 7200초입니다.
 
 ## 운영할 때 주의할 점
 

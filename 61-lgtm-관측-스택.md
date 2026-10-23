@@ -1,12 +1,10 @@
-# LGTM 관측 스택
-
 nova의 로그, 트레이스, 지표, 프로파일을 모으는 Grafana LGTM 스택을 관리형 서비스 없이 직접 운영합니다. 스택은 세 부분으로 나뉩니다. 앱이 보낸 데이터를 받아 가공하는 OTel 게이트웨이와 브라우저 데이터를 받는 브라우저 수집기는 Fargate에서 돌고, 저장소 다섯 개(Loki, Tempo, Mimir, Pyroscope, Grafana)는 obs라는 태스크 하나로 묶여 EC2 한 대에서 돕니다. 셋 모두 관측 전용 클러스터 `nova-prod-observability`에 있습니다.
 
 코드는 [`terraform/aws/monitoring/lgtm/nova_apnortheast2`](https://github.com/Grandis-2/nova-infra/blob/main/terraform/aws/monitoring/lgtm/nova_apnortheast2)에 있고, 대시보드와 경보 규칙도 이 스택의 `config/` 아래에 파일로 들어 있습니다.
 
 | 항목 | 값 |
 | --- | --- |
-| obs 호스트 | EC2 `t4g.large` 1대 (CPU 크레딧 unlimited), 인스턴스는 [ECS](aws-ecs) 스택이 만듭니다 |
+| obs 호스트 | EC2 `t4g.large` 1대 (CPU 크레딧 unlimited), 인스턴스는 [ECS](30-ecs-클러스터와-서비스) 스택이 만듭니다 |
 | obs 태스크 | 2 vCPU, 메모리 7,168 MiB |
 | obs 데이터 디스크 | EBS gp3 100 GiB, 인스턴스와 따로 유지 |
 | OTel 게이트웨이 | Fargate ARM 1 vCPU, 4 GiB, 1대 |
@@ -30,7 +28,7 @@ flowchart LR
 
 ## 설계 결정
 
-### 저장소 다섯 개는 EC2 한 대에서 태스크 하나로 돌립니다
+### obs 호스트
 
 다른 서비스는 모두 Fargate인데 obs만 EC2에 있습니다. Loki와 Tempo의 WAL, Mimir의 TSDB head, Grafana DB, Pyroscope 메타스토어는 재시작해도 남는 디스크에 있어야 하는데, Fargate 디스크는 태스크와 함께 사라지기 때문입니다. 그래서 EBS를 인스턴스와 따로 만들고, 인스턴스가 죽으면 ASG가 새 인스턴스를 띄워 같은 볼륨을 다시 붙입니다. 디스크를 잃더라도 사라지는 것은 아직 S3로 올라가지 않은 최근 데이터뿐이므로 스냅샷은 두지 않았습니다.
 
@@ -38,7 +36,7 @@ flowchart LR
 
 메모리는 컨테이너마다 한도를 정하고, Go 프로세스에는 한도의 90%를 `GOMEMLIMIT`로 줍니다. 한도에 다가가면 OOM으로 죽는 대신 GC를 더 자주 돌려 버팁니다. 컨테이너 한도의 합은 6,256 MiB이고, 태스크 메모리가 인스턴스 메모리를 넘으면 새 태스크를 놓을 곳이 없으므로 plan 단계에서 precondition이 이를 확인합니다.
 
-### 앱 데이터는 별도의 게이트웨이가 받습니다
+### OTel 게이트웨이
 
 데이터를 받는 Collector가 obs 안에 있으면, obs를 재배포하는 몇 분 동안 앱이 보낸 데이터를 모두 잃습니다. 그래서 앱의 OTLP는 Fargate 서비스인 게이트웨이가 받습니다. 게이트웨이는 obs가 멈춘 동안 데이터를 메모리 전송 큐에 쌓아 두고 최대 15분까지 다시 보냅니다. Mimir는 이렇게 늦게 도착하는 샘플도 30분까지 받아 줍니다.
 
@@ -46,7 +44,7 @@ flowchart LR
 
 ECS 밖에서 보내는 쪽(엣지 로그 Lambda, 부하 시험의 k6)은 Service Connect 이름을 풀 수 없습니다. 그래서 게이트웨이 태스크의 IP를 가리키는 `otel-ingest` 레코드를 따로 등록하고, 그 주소를 출력으로 내보냅니다.
 
-### APM 지표는 샘플링하기 전의 스팬으로 만듭니다
+### APM 지표
 
 트레이스는 일부만 저장하므로, 저장된 트레이스로 요청 수와 지연을 세면 값이 틀어집니다. 그래서 게이트웨이는 트레이스를 두 갈래로 나눕니다. 한 갈래는 샘플링하기 전의 모든 스팬으로 span metrics와 서비스 그래프를 만들고, 다른 갈래는 tail sampling을 거쳐 Tempo에 저장합니다. 앱의 HTTP 지표와 span metrics는 샘플링과 상관없이 모든 요청을 셉니다. 다만 헬스체크, `/**` 같은 대체 경로, 오류 없이 끝난 SQS 롱폴링은 일부러 뺐습니다.
 
@@ -54,7 +52,7 @@ tail sampling은 트레이스가 끝나기를 10초 기다린 뒤 결정합니�
 
 앱은 트레이스를 모두 보냅니다. 앱에서 미리 10%로 자르면 버려진 90% 안에 있던 오류 트레이스를 다시 찾을 방법이 없기 때문입니다.
 
-### 카디널리티는 남길 속성을 적어서 지킵니다
+### 카디널리티
 
 시계열과 Loki 스트림의 수가 곧 메모리이자 비용입니다. 그래서 게이트웨이는 리소스 속성에서 버릴 것을 적지 않고, 남길 것(서비스 이름과 버전, 환경, 인스턴스 ID 등)만 적어 둡니다. 재시작할 때마다 바뀌는 프로세스 ID나 계정 ID가 든 태스크 ARN은 들어오지 않습니다. Loki는 서비스와 환경 같은 몇 개만 인덱스 라벨로 올리고, `trace_id`를 비롯한 나머지는 structured metadata로 둡니다.
 
@@ -62,27 +60,27 @@ HTTP 지표의 `uri` 라벨에서는 쿼리 부분을 떼어 냅니다. Spring�
 
 마지막 안전망은 저장소 한도입니다. 사용률이 70%를 넘으면 `obs-cardinality-limit` 경보가 울리고, 실제로 데이터를 버리면 `obs-storage-rejects` 경보가 울립니다.
 
-### 개인정보는 저장하기 전에 게이트웨이에서 지웁니다
+### 개인정보 제거
 
 로그 본문과 속성, 스팬 속성에서 이메일, 휴대전화 번호, MySQL 중복 키 오류에 찍힌 값을 지우고, URL 쿼리 값도 통째로 지웁니다. 지운 값은 되돌릴 수 없습니다. 1차 방어는 앱이 애초에 남기지 않는 것이고, 게이트웨이는 안전망입니다.
 
 전화번호 패턴은 앞뒤가 16진수 문자가 아닐 때만 걸리게 했습니다. UUID나 trace ID의 일부가 전화번호로 지워지지 않게 하려는 것이며, 그 대가로 16진수 글자 바로 옆에 붙은 번호는 걸리지 않습니다. 브라우저 수집기는 누구나 보낼 수 있는 입구이므로, 프런트 앱 이름이 아닌 데이터를 버리고 결제 콜백 키가 담긴 URL 쿼리와 해시를 한 번 더 지웁니다.
 
-### 설정과 대시보드는 모두 파일로 관리합니다
+### 설정 파일 관리
 
 `config/` 아래 파일은 S3에 올라가고, obs 태스크가 시작할 때 `config-init` 컨테이너가 받아 옵니다. 파일 내용의 해시를 작업 정의에 넣으므로 설정을 고치면 apply가 곧 obs 재배포가 됩니다. 게이트웨이와 브라우저 수집기의 설정은 환경 변수로 넣으므로, 이 둘을 고쳐도 obs는 재배포되지 않습니다.
 
-Grafana는 대시보드, 데이터소스, 경보까지 모두 파일로 프로비저닝하며 화면에서 고친 내용은 저장되지 않습니다. 데이터소스 사이에는 서로 넘어가는 길을 넣어서, 로그에서 트레이스로, 트레이스에서 로그와 프로파일로, 지표의 exemplar에서 트레이스로 이동할 수 있습니다. 각 대시보드를 읽는 방법은 [Grafana 대시보드](monitoring-dashboards)에 있습니다.
+Grafana는 대시보드, 데이터소스, 경보까지 모두 파일로 프로비저닝하며 화면에서 고친 내용은 저장되지 않습니다. 데이터소스 사이에는 서로 넘어가는 길을 넣어서, 로그에서 트레이스로, 트레이스에서 로그와 프로파일로, 지표의 exemplar에서 트레이스로 이동할 수 있습니다. 각 대시보드를 읽는 방법은 [Grafana 대시보드](62-Grafana-대시보드-읽는-법)에 있습니다.
 
 Pyroscope의 4040 포트는 수신과 조회를 함께 처리합니다. 앱이 여기에 직접 닿으면 인증 없이 다른 서비스의 프로파일을 읽을 수 있으므로, 같은 태스크의 nginx가 프로파일 올리기 요청만 넘깁니다.
 
-### 앱 경보는 Grafana가 맡고 obs 자신은 CloudWatch가 봅니다
+### 경보 분담
 
 서비스 지표 끊김, JVM 힙, 메시지 처리 오류율, MySQL 연결과 오래 도는 쿼리, 프런트 JS 오류와 LCP, 관측 스택의 수집 실패 같은 경보는 Grafana 관리 경보로 1분마다 평가합니다. 트래픽이 없어 결과가 비면 정상으로 보고, 질의 자체가 실패하면 따로 알립니다. 모든 경보에는 대응 순서를 적은 README 링크가 붙어 있습니다.
 
 obs가 살아 있는지는 Grafana로 보지 않습니다. obs가 죽으면 Grafana 경보도 같이 멈추기 때문입니다. obs 태스크 0개, obs CPU 크레딧 부족, 게이트웨이 0개, 브라우저 수집기 0개는 CloudWatch 경보로 겁니다. obs 인스턴스는 크레딧이 바닥나도 느려지지 않고 초과분이 과금되므로, 크레딧 경보는 인스턴스를 키울 때가 되었다는 신호로 읽습니다.
 
-### 응답 시간과 가용성은 SLO 소진 속도로 경보합니다
+### SLO 경보
 
 서비스마다 30일 창의 SLO를 두 개 둡니다. 가용성은 5xx가 아닌 응답이 99.9%, 응답 시간은 요청의 95%가 0.5초 안에 끝나는 것을 목표로 합니다. 헬스체크는 둘 다에서 빼고, 응답 시간에서는 분자와 분모 모두에서 SSE 연결(`/api/v1/notifications/stream`)도 뺍니다. 연결이 길게 열려 있는 것이 정상이기 때문입니다.
 
@@ -90,25 +88,25 @@ obs가 살아 있는지는 Grafana로 보지 않습니다. obs가 죽으면 Graf
 
 SLO로 잡히지 않는 이상도 두 가지 봅니다. 요청이 평소의 30% 아래로 떨어지거나 P99가 평소의 2배를 넘으면 알립니다. 평소 값은 지난 3주 같은 요일, 같은 시각 값의 중앙값이라서 한 주에만 튄 값은 평소로 잡히지 않습니다.
 
-### Grafana 경보도 CloudWatch와 같은 SNS 토픽으로 보냅니다
+### 알림 경로
 
 Grafana 경보도 `nova-prod-alerts` 토픽으로 보내므로 Chatbot 설정을 새로 만들 필요가 없습니다. Chatbot은 사용자 정의 알림 형식의 JSON만 그대로 보여 주므로, Grafana 알림 템플릿이 그 JSON을 직접 만듭니다.
 
 알림은 경보 이름과 서비스로 묶어서 같은 경보가 여러 건 울려도 한 메시지로 옵니다. 상태가 그대로면 4시간마다 다시 알립니다. critical은 해소 알림도 보내지만 warning은 울릴 때만 보냅니다. warning마다 할 일 없는 해소 알림이 따라와서 채널이 시끄러웠기 때문입니다.
 
-### 로그인은 ALB와 Grafana가 같은 Cognito 풀을 씁니다
+### 로그인
 
-`grafana.<도메인>`은 CloudFront와 ALB를 거쳐 들어오고, ALB 리스너 규칙이 먼저 [Cognito](aws-cognito) 로그인을 요구합니다. Grafana도 같은 풀로 OAuth 로그인을 하는데, ALB에서 이미 로그인했으므로 Cognito가 비밀번호를 다시 묻지 않습니다. 역할은 Cognito 그룹(`grafana-admin`, `grafana-editor`)으로 정하고, 나머지는 Viewer가 됩니다.
+`grafana.<도메인>`은 CloudFront와 ALB를 거쳐 들어오고, ALB 리스너 규칙이 먼저 [Cognito](25-cognito-Grafana-로그인) 로그인을 요구합니다. Grafana도 같은 풀로 OAuth 로그인을 하는데, ALB에서 이미 로그인했으므로 Cognito가 비밀번호를 다시 묻지 않습니다. 역할은 Cognito 그룹(`grafana-admin`, `grafana-editor`)으로 정하고, 나머지는 Viewer가 됩니다.
 
 Grafana 대상 그룹의 헬스체크는 5분 정도 실패해야 unhealthy로 판정하도록 느슨하게 두었습니다. 이 태스크는 Loki, Tempo, Mimir까지 함께 들고 있어서, Grafana가 잠깐 재시작했다고 관측 전체가 내려가면 안 되기 때문입니다.
 
 ## 다른 스택과의 관계
 
-[ECS](aws-ecs)에서 클러스터와 obs 인스턴스, Service Connect 네임스페이스, ALB를 읽고, [S3](aws-s3), [IAM](aws-iam), [보안 그룹](aws-securitygroup), [RDS](aws-rds), [ACM](aws-acm), [Cognito](aws-cognito)의 출력도 읽습니다. obs 안의 Collector는 RDS 출력만으로 mysqld_exporter를 붙여 MySQL 지표를 긁습니다. 게이트웨이 주소는 [Lambda](aws-lambda)와 [부하 시험](aws-loadtest)이 읽습니다.
+[ECS](30-ecs-클러스터와-서비스)에서 클러스터와 obs 인스턴스, Service Connect 네임스페이스, ALB를 읽고, [S3](43-s3-버킷), [IAM](12-iam-역할과-권한), [보안 그룹](21-securitygroup-보안-그룹), [RDS](40-rds-MySQL), [ACM](22-acm-인증서), [Cognito](25-cognito-Grafana-로그인)의 출력도 읽습니다. obs 안의 Collector는 RDS 출력만으로 mysqld_exporter를 붙여 MySQL 지표를 긁습니다. 게이트웨이 주소는 [Lambda](50-lambda-함수-실행-환경)와 [부하 시험](52-loadtest-부하-시험)이 읽습니다.
 
 ## 운영할 때 주의할 점
 
-- [CloudWatch 경보](monitoring-cloudwatch) 스택이 SNS 토픽을 만들므로 그 스택을 먼저 적용합니다.
+- [CloudWatch 경보](60-cloudwatch-경보) 스택이 SNS 토픽을 만들므로 그 스택을 먼저 적용합니다.
 - `config/` 아래 어떤 파일을 고쳐도 obs가 몇 분 멈춥니다. 그동안 앱 데이터는 게이트웨이가 받아 두지만, obs가 직접 긁는 MySQL과 호스트 지표는 그 구간이 빕니다.
 - obs를 키울 때는 ECS 스택의 인스턴스 종류를 먼저, 줄일 때는 이 스택의 태스크 메모리를 먼저 적용합니다. 순서가 틀리면 precondition이 막습니다.
 - Mimir와 Loki의 한도를 바꾸면 `rules.yaml`의 `obs-cardinality-limit` 경보 식에 들어 있는 숫자도 함께 고칩니다.

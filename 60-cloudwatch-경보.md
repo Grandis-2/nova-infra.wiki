@@ -1,6 +1,4 @@
-# CloudWatch 경보
-
-AWS 관리형 지표로 경보를 걸고, 그 경보를 Slack으로 보내는 길을 만듭니다. SNS 토픽 `nova-prod-alerts`를 서울과 us-east-1에 하나씩 두고, AWS Chatbot이 두 토픽을 같은 Slack 채널로 보냅니다. [LGTM](monitoring-lgtm)의 Grafana 경보와 ECS 서비스 모듈의 경보도 서울 토픽을 쓰므로, 경보가 어디서 생기든 Slack에서는 한 채널에 모입니다.
+AWS 관리형 지표로 경보를 걸고, 그 경보를 Slack으로 보내는 길을 만듭니다. SNS 토픽 `nova-prod-alerts`를 서울과 us-east-1에 하나씩 두고, AWS Chatbot이 두 토픽을 같은 Slack 채널로 보냅니다. [LGTM](61-lgtm-관측-스택)의 Grafana 경보와 ECS 서비스 모듈의 경보도 서울 토픽을 쓰므로, 경보가 어디서 생기든 Slack에서는 한 채널에 모입니다.
 
 코드는 [`terraform/aws/monitoring/cloudwatch/nova_apnortheast2`](https://github.com/Grandis-2/nova-infra/blob/main/terraform/aws/monitoring/cloudwatch/nova_apnortheast2)에 있습니다.
 
@@ -20,19 +18,19 @@ AWS 관리형 지표로 경보를 걸고, 그 경보를 Slack으로 보내는 �
 | 인증서 만료 | 남은 날이 14일 이하 |
 | ALB 자체 4xx 비율 | 50% 초과가 15분 |
 
-응답 시간과 가용성, JVM, MySQL 엔진처럼 앱 안쪽의 경보는 Grafana가 맡습니다([LGTM 스택](monitoring-lgtm#앱-경보는-grafana가-맡고-obs-자신은-cloudwatch가-봅니다)).
+응답 시간과 가용성, JVM, MySQL 엔진처럼 앱 안쪽의 경보는 Grafana가 맡습니다([LGTM 스택](61-lgtm-관측-스택#경보-분담)).
 
 ## 설계 결정
 
-### 경보는 사람이 바로 조치해야 하는 것만 만듭니다
+### 경보 기준
 
 울려도 할 일이 없는 경보가 쌓이면 사람들이 채널을 무시하게 되고, 결국 진짜 장애도 놓칩니다. 그래서 사용자가 이미 겪고 있는 문제, 곧 겪게 될 문제, 조용히 실패한 일, 트래픽이 없어도 드러나야 하는 문제처럼 사람이 움직여야 하는 신호만 경보로 만들었습니다. CPU 경보는 오토스케일링으로 늘릴 수 없는 서비스에만 겁니다. 늘릴 수 있는 서비스는 오토스케일링이 먼저 대응하고, 최대치까지 늘린 뒤에야 증설 한계 경보가 울립니다.
 
-### ALB가 만든 5xx와 앱이 낸 5xx를 따로 봅니다
+### ALB 5xx와 앱 5xx
 
 대상이 없거나 연결에 실패해서 ALB가 직접 만든 5xx는 이 스택의 경보가 봅니다. 앱이 낸 5xx는 서비스마다 ECS 모듈의 경보가 보는데, 1분에 50건 이상이면서 요청의 2%를 넘을 때만 울립니다. 건수 조건이 없으면 요청이 적은 시간대에 몇 건만 실패해도 비율이 크게 튀기 때문입니다.
 
-### 태스크 0개는 지표가 끊긴 것도 장애로 봅니다
+### 태스크 0개
 
 트래픽이 없는 시간에 태스크가 모두 죽으면 5xx 경보는 울리지 않습니다. 그래서 서비스마다 실행 중인 태스크 수가 1보다 작으면 울리는 경보를 두고, 지표가 끊긴 것도 태스크가 없는 것으로 처리합니다. 배포 중에 잠깐 0이 되는 경우는 5분 연속 조건으로 넘깁니다.
 
@@ -40,31 +38,31 @@ Container Insights는 비용 때문에 앱 클러스터와 관측 클러스터 �
 
 배치는 실패가 겉으로 잘 드러나지 않아 따로 봅니다. 상시 배치는 ECS가 곧바로 새로 띄우고, 하루 한 번 도는 배치는 다음 날까지 다시 돌지 않기 때문입니다.
 
-### 일부러 늦게 다시 받는 큐는 적체 기준을 길게 잡습니다
+### 큐 적체
 
 기본 기준은 가장 오래된 메시지가 300초를 넘는 상태가 10분 이어지는 것입니다. 그런데 일부 큐는 실패한 메시지를 일부러 늦게 다시 받아서, 300초 기준이면 정상 동작에도 경보가 울립니다. 그래서 `preorder-register`와 `preorder-cancel`은 1,200초, `draw-register`는 7,200초를 씁니다. `admin-alert`는 아직 소비자가 없어 쌓이기만 하므로 보관 기간과 같은 4일로 두었습니다.
 
 큐 이름을 잘못 적으면 그 큐는 조용히 기본값을 쓰게 됩니다. 그래서 SQS 스택에 없는 큐 이름이 들어 있으면 plan 단계에서 경고합니다.
 
-### 트래픽이 없어도 드러나야 할 엣지 문제는 AWS 지표로 봅니다
+### 엣지 경보
 
 공개 URL을 주기적으로 호출하는 합성 모니터링 대신, AWS가 이미 내는 지표 두 가지로 봅니다.
 
 ACM은 만료 60일 전부터 인증서를 자동으로 갱신합니다. 그러니 14일이 남았다면 DNS 검증 레코드 같은 것이 깨져서 갱신이 막힌 것입니다. 또 원본 확인 헤더나 리스너 규칙이 어긋나면 모든 요청이 ALB의 기본 404로 끝나는데, 5xx가 아니라서 다른 경보는 조용합니다. 이 상황은 ALB 자체 4xx 비율로 잡습니다. 평소에도 스캐너 요청이 섞여 있으므로, 50%라는 기준은 일주일쯤 지켜본 뒤 다시 정할 값입니다.
 
-### CloudFront와 WAF 경보는 us-east-1에 토픽을 하나 더 두고 겁니다
+### us-east-1 토픽
 
 CloudFront와 글로벌 WAF의 지표는 us-east-1에만 있습니다. 경보는 지표가 있는 리전에, 경보가 보낼 SNS 토픽도 같은 리전에 있어야 하므로 us-east-1에 같은 이름의 토픽을 하나 더 두었습니다. CloudFront 추가 지표(캐시 적중률, 오리진 지연, 오류 코드별 비율)는 배포마다 월 요금이 붙어서 `api`, `images` 배포에만 켭니다.
 
-### Slack 연결은 Chatbot으로 합니다
+### Slack 연결
 
 Chatbot은 CloudWatch 경보 메시지를 알아서 보기 좋게 보여 주지만, ECS 이벤트 원문은 그렇게 보여 주지 못합니다. 그래서 EventBridge가 이벤트를 Chatbot의 사용자 정의 알림 형식으로 바꿔서 보냅니다. Chatbot의 Slack 워크스페이스 연결은 Terraform으로 할 수 없어서, 콘솔에서 한 번 연결한 뒤 워크스페이스 ID와 채널 ID를 `terraform.tfvars`에 넣습니다.
 
-해소 알림은 ALB 5xx, 태스크 0개, Valkey, CloudFront 5xx, 인증서, ALB 4xx 비율 경보에만 붙였습니다. 비정상 대상, 큐 적체, DLQ, WAF 차단은 울릴 때만 알립니다. Grafana 경보가 알림을 묶고 반복하는 방식은 [LGTM 스택](monitoring-lgtm#grafana-경보도-cloudwatch와-같은-sns-토픽으로-보냅니다)에 있습니다.
+해소 알림은 ALB 5xx, 태스크 0개, Valkey, CloudFront 5xx, 인증서, ALB 4xx 비율 경보에만 붙였습니다. 비정상 대상, 큐 적체, DLQ, WAF 차단은 울릴 때만 알립니다. Grafana 경보가 알림을 묶고 반복하는 방식은 [LGTM 스택](61-lgtm-관측-스택#알림-경로)에 있습니다.
 
 ## 다른 스택과의 관계
 
-[ECS](aws-ecs), [SQS](aws-sqs), [ElastiCache](aws-elasticache), [Edge](aws-edge), [CDN](aws-cdn), [ACM](aws-acm)의 출력을 읽어 경보 대상을 정합니다. 토픽을 쓰는 쪽은 원격 상태가 아니라 이름으로 토픽을 찾습니다. ECS 스택은 토픽 ARN을 직접 조합하는데, 이 스택이 이미 ECS 출력을 읽고 있어서 ECS가 다시 이 스택을 읽으면 순환 참조가 되기 때문입니다.
+[ECS](30-ecs-클러스터와-서비스), [SQS](42-sqs-메시지-큐), [ElastiCache](41-elasticache-Valkey), [Edge](24-edge-CloudFront와-WAF), [CDN](23-cdn-이미지-배포), [ACM](22-acm-인증서)의 출력을 읽어 경보 대상을 정합니다. 토픽을 쓰는 쪽은 원격 상태가 아니라 이름으로 토픽을 찾습니다. ECS 스택은 토픽 ARN을 직접 조합하는데, 이 스택이 이미 ECS 출력을 읽고 있어서 ECS가 다시 이 스택을 읽으면 순환 참조가 되기 때문입니다.
 
 ## 운영할 때 주의할 점
 
@@ -72,4 +70,4 @@ Chatbot은 CloudWatch 경보 메시지를 알아서 보기 좋게 보여 주지�
 - LGTM 스택이 토픽을 이름으로 찾으므로, 이 스택을 LGTM보다 먼저 적용합니다.
 - 지금 `rds_instance_ids`가 비어 있어서 RDS 경보(CPU, 여유 메모리, 스토리지)는 없습니다. RDS 스택의 인스턴스 ID를 넣으면 생깁니다. 연결 사용률이나 오래 도는 쿼리는 이 값과 상관없이 Grafana 경보가 봅니다.
 - 관리자 알림 소비자가 배포되면 `admin-alert` 큐의 적체 예외를 지웁니다. 그대로 두면 4일이 지나야 경보가 울립니다.
-- `nova-prod` CloudWatch 대시보드는 Grafana가 멈췄을 때도 AWS 콘솔에서 바로 열 수 있습니다. 자세한 분석은 [Grafana 대시보드](monitoring-dashboards)에서 합니다.
+- `nova-prod` CloudWatch 대시보드는 Grafana가 멈췄을 때도 AWS 콘솔에서 바로 열 수 있습니다. 자세한 분석은 [Grafana 대시보드](62-Grafana-대시보드-읽는-법)에서 합니다.

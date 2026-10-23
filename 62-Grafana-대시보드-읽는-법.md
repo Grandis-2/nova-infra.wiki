@@ -1,6 +1,4 @@
-# Grafana 대시보드
-
-Grafana 대시보드는 모두 [`config/grafana/dashboards/<폴더>/*.json`](https://github.com/Grandis-2/nova-infra/blob/main/terraform/aws/monitoring/lgtm/nova_apnortheast2/config/grafana/dashboards) 파일이고, [LGTM 스택](monitoring-lgtm)이 Grafana에 프로비저닝합니다. 화면에서 고친 내용은 저장되지 않으므로, 대시보드를 고칠 때는 JSON 파일을 고칩니다. 이 페이지에는 대시보드마다 무엇을 보려고 만들었는지와 장애가 났을 때 어떤 순서로 읽는지를 적었습니다.
+Grafana 대시보드는 모두 [`config/grafana/dashboards/<폴더>/*.json`](https://github.com/Grandis-2/nova-infra/blob/main/terraform/aws/monitoring/lgtm/nova_apnortheast2/config/grafana/dashboards) 파일이고, [LGTM 스택](61-lgtm-관측-스택)이 Grafana에 프로비저닝합니다. 화면에서 고친 내용은 저장되지 않으므로, 대시보드를 고칠 때는 JSON 파일을 고칩니다. 이 페이지에는 대시보드마다 무엇을 보려고 만들었는지와 장애가 났을 때 어떤 순서로 읽는지를 적었습니다.
 
 폴더 이름 앞의 번호는 목록 순서이며, 번호가 클수록 사용자에게서 멀어집니다.
 
@@ -52,7 +50,7 @@ flowchart LR
 
 ![SLO](https://raw.githubusercontent.com/Grandis-2/nova-infra/main/docs/architecture/img/grafana/slo.jpg)
 
-서비스별 가용성 SLO(99.9%)와 응답 시간 SLO(95%가 0.5초 안)의 남은 오류 예산과 소진 속도를 봅니다. 소진 속도가 1배라면 30일 동안 예산을 정확히 다 쓰는 빠르기입니다. 이 화면은 기록 규칙을 읽으므로, 기록 규칙이 쌓인 기간만큼만 30일 값이 정확합니다. 경보 기준과 계산 방식은 [LGTM 스택의 SLO](monitoring-lgtm#응답-시간과-가용성은-slo-소진-속도로-경보합니다)에 있습니다.
+서비스별 가용성 SLO(99.9%)와 응답 시간 SLO(95%가 0.5초 안)의 남은 오류 예산과 소진 속도를 봅니다. 소진 속도가 1배라면 30일 동안 예산을 정확히 다 쓰는 빠르기입니다. 이 화면은 기록 규칙을 읽으므로, 기록 규칙이 쌓인 기간만큼만 30일 값이 정확합니다. 경보 기준과 계산 방식은 [LGTM 스택의 SLO](61-lgtm-관측-스택#slo-경보)에 있습니다.
 
 ### 업무와 오픈 상황판
 
@@ -102,7 +100,7 @@ SQS 대시보드의 위쪽은 트레이스로 본 메시지 흐름(보냄, 처�
 
 ![LGTM 스택](https://raw.githubusercontent.com/Grandis-2/nova-infra/main/docs/architecture/img/grafana/lgtm.jpg)
 
-관측 스택이 데이터를 잃고 있지 않은지 봅니다. 맨 위 숫자 여섯 개(수집 실패, 저장소별로 버린 데이터, S3 작업 실패, 경보 평가 실패)가 모두 0이어야 정상입니다. 그 아래에는 obs 호스트의 자원, 저장소별 수집량, Mimir 시계열과 Loki 스트림의 한도 사용률이 있습니다. 시계열이 갑자기 늘었다면 접힌 "시계열 많은 지표" 줄을 펼쳐 어느 지표의 라벨이 늘었는지 찾습니다. 여기 나오는 값 대부분에는 경보가 걸려 있습니다([LGTM 스택의 경보](monitoring-lgtm#앱-경보는-grafana가-맡고-obs-자신은-cloudwatch가-봅니다)).
+관측 스택이 데이터를 잃고 있지 않은지 봅니다. 맨 위 숫자 여섯 개(수집 실패, 저장소별로 버린 데이터, S3 작업 실패, 경보 평가 실패)가 모두 0이어야 정상입니다. 그 아래에는 obs 호스트의 자원, 저장소별 수집량, Mimir 시계열과 Loki 스트림의 한도 사용률이 있습니다. 시계열이 갑자기 늘었다면 접힌 "시계열 많은 지표" 줄을 펼쳐 어느 지표의 라벨이 늘었는지 찾습니다. 여기 나오는 값 대부분에는 경보가 걸려 있습니다([LGTM 스택의 경보](61-lgtm-관측-스택#경보-분담)).
 
 ## 운영할 때 주의할 점
 
