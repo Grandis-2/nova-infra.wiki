@@ -23,21 +23,21 @@ flowchart LR
 
 | 순서 | 스택 |
 | :-: | --- |
-| 0 | [init](10-init-state-버킷), [kms](11-kms-sops-키) |
-| 1 | [vpc](20-vpc-네트워크) |
-| 2 | [securitygroup](21-securitygroup-보안-그룹), [s3](43-s3-버킷), [sqs](42-sqs-메시지-큐), [ecr](31-ecr-이미지-저장소), [acm](22-acm-인증서), [cognito](25-cognito-Grafana-로그인), [secretsmanager](13-secretsmanager-비밀) |
-| 3 | [cdn](23-cdn-이미지-배포), [elasticache](41-elasticache-Valkey) |
-| 4 | [iam](12-iam-역할과-권한), [rds](40-rds-MySQL) |
-| 5 | [ecs](30-ecs-클러스터와-서비스), [bastion](26-bastion-DB-접속) |
-| 6 | [edge](24-edge-CloudFront와-WAF), [scheduler](32-scheduler-배치-일정), [monitoring/cloudwatch](60-cloudwatch-경보), [monitoring/lgtm](61-lgtm-관측-스택) |
-| 7 | [lambda](50-lambda-함수-실행-환경), [loadtest](52-loadtest-부하-시험) |
+| 0 | [init](2.1-init), [kms](2.2-kms) |
+| 1 | [vpc](3.1-vpc) |
+| 2 | [securitygroup](3.2-securitygroup), [s3](5.4-s3), [sqs](5.3-sqs), [ecr](4.2-ecr), [acm](3.3-acm), [cognito](3.6-cognito), [secretsmanager](2.4-secretsmanager) |
+| 3 | [cdn](3.4-cdn), [elasticache](5.2-elasticache) |
+| 4 | [iam](2.3-iam), [rds](5.1-rds) |
+| 5 | [ecs](4.1-ecs), [bastion](3.7-bastion) |
+| 6 | [edge](3.5-edge), [scheduler](4.3-scheduler), [monitoring/cloudwatch](7.1-cloudwatch), [monitoring/lgtm](7.2-lgtm) |
+| 7 | [lambda](6.1-lambda), [loadtest](6.3-loadtest) |
 
-서비스 하나에 필요한 설정은 `terraform/application/<서비스>/service.yml`에 모여 있습니다. 보안 그룹, IAM, ECS 같은 여러 스택이 이 파일을 읽어서 각자 맡은 리소스를 만듭니다. 자세한 내용은 [서비스 정의](02-application-서비스-정의) 페이지에 있습니다.
+서비스 하나에 필요한 설정은 `terraform/application/<서비스>/service.yml`에 모여 있습니다. 보안 그룹, IAM, ECS 같은 여러 스택이 이 파일을 읽어서 각자 맡은 리소스를 만듭니다. 자세한 내용은 [서비스 정의](1.2-서비스-정의) 페이지에 있습니다.
 
 ## 운영 원칙
 
-인프라를 바꾸는 권한은 Atlantis 역할에만 있습니다. Atlantis가 뜨기 전에 있어야 하는 init, kms, vpc를 처음 적용할 때만 예외입니다([저장소 구조와 배포](01-저장소-구조와-배포)).
+인프라를 바꾸는 권한은 Atlantis 역할에만 있습니다. Atlantis가 뜨기 전에 있어야 하는 init, kms, vpc를 처음 적용할 때만 예외입니다([저장소 구조와 배포](1.1-저장소-구조와-배포)).
 
-서비스 비밀은 state에 남기지 않습니다. [secretsmanager](13-secretsmanager-비밀) 스택은 쓰기 전용 속성으로 값을 넣고, 외부에서 받은 키는 sops로 암호화한 파일만 커밋합니다.
+서비스 비밀은 state에 남기지 않습니다. [secretsmanager](2.4-secretsmanager) 스택은 쓰기 전용 속성으로 값을 넣고, 외부에서 받은 키는 sops로 암호화한 파일만 커밋합니다.
 
 운영 환경은 비용을 줄이려고 목표 구조보다 싸게 운영합니다. NAT 인스턴스, 단일 AZ DB, Fargate Spot이 대표적입니다. 항목별로 감수하는 점과 되돌리는 방법은 저장소의 [COST-SAVINGS.md](https://github.com/Grandis-2/nova-infra/blob/main/COST-SAVINGS.md)에 정리했습니다.
