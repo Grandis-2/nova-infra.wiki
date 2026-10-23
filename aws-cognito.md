@@ -1,89 +1,46 @@
 # Cognito
 
-Grafana(`grafana.grandis-nova.link`) 로그인에 쓰는 Cognito 사용자 풀 하나를 만든다. 이 저장소에서 Cognito 를 쓰는 곳은 Grafana 뿐이다. 가입은 막아 두고, 사용자는 sops 로 암호화한 `users.sops.yml` 에 이메일을 적어 PR 로만 더한다.
+Grafana(`grafana.grandis-nova.link`) 로그인에 쓰는 Cognito 사용자 풀을 하나 만듭니다. 이 저장소에서 Cognito를 쓰는 곳은 Grafana뿐입니다. 스스로 가입하는 길은 막아 두었고, 사용자는 sops로 암호화한 `users.sops.yml`에 이메일을 적어 PR로만 더합니다.
 
-경로: [`terraform/aws/cognito/grandis-nova/ap-northeast-2`](https://github.com/Grandis-2/nova-infra/blob/main/terraform/aws/cognito/grandis-nova/ap-northeast-2)
-
-## 한눈에 보기
+코드는 [`terraform/aws/cognito/grandis-nova/ap-northeast-2`](https://github.com/Grandis-2/nova-infra/blob/main/terraform/aws/cognito/grandis-nova/ap-northeast-2)에 있습니다.
 
 | 항목 | 값 |
 | --- | --- |
-| 사용자 풀 | `nova-prod-grafana`, 삭제 보호 켬, 아이디는 이메일 |
-| 가입 | 관리자만 만든다(`allow_admin_create_user_only`). 임시 비밀번호 메일, 7일 유효 |
-| 비밀번호 | 12자 이상, 소문자 · 대문자 · 숫자 필수, 기호 선택 |
-| MFA | 선택(OPTIONAL), TOTP 앱만. SMS 는 쓰지 않음 |
-| 계정 복구 | 확인된 이메일 |
-| 로그인 화면 | Cognito 기본 도메인 `nova-prod-grafana.auth.ap-northeast-2.amazoncognito.com` |
-| 앱 클라이언트 | `nova-prod-grafana-alb`(ALB 용), `nova-prod-grafana-app`(Grafana 용). 둘 다 code 흐름, secret 있음 |
-| 그룹 | `grafana-admin`(우선순위 1), `grafana-editor`(우선순위 2) |
-| 비밀 | Grafana 클라이언트 secret → Secrets Manager `nova-prod/ops/grafana/oauth-client-secret` |
+| 사용자 풀 | `nova-prod-grafana`, 삭제 보호 켬, 이메일로 로그인 |
+| 비밀번호 | 12자 이상, 소문자와 대문자와 숫자 필수 |
+| MFA | 선택, TOTP 앱만 사용 |
+| 앱 클라이언트 | ALB용 하나, Grafana용 하나 |
+| 로그인 화면 | Cognito 기본 도메인 |
 
 ## 설계 결정
 
-### 로그인은 ALB 와 Grafana 에서 두 번, 비밀번호는 한 번
+### ALB와 Grafana가 모두 로그인을 확인하지만 비밀번호는 한 번만 묻습니다
 
-```mermaid
-sequenceDiagram
-  participant B as 브라우저
-  participant CF as CloudFront(grafana)
-  participant ALB
-  participant C as Cognito
-  participant G as Grafana
-  B->>CF: grafana.grandis-nova.link
-  CF->>ALB: Host, X-Origin-Verify
-  ALB->>C: authenticate-cognito (alb 클라이언트)
-  C-->>B: 로그인 화면, 이메일 + 비밀번호
-  ALB->>G: 인증된 요청만 3000 으로
-  G->>C: generic OAuth (grafana 클라이언트, PKCE)
-  C-->>G: 같은 세션이라 바로 토큰 발급
-```
+ALB의 `authenticate-cognito`가 Grafana 앞을 막으므로, 풀에 없는 사람은 Grafana의 로그인 화면조차 볼 수 없습니다. 하지만 ALB 인증만으로는 Grafana가 누가 들어왔는지 알지 못합니다. 그래서 Grafana도 같은 풀로 generic OAuth 로그인을 합니다. 두 클라이언트가 같은 풀의 세션을 쓰기 때문에 Cognito는 비밀번호를 다시 묻지 않고, Grafana는 자동 로그인을 켜 두었으므로 사용자는 한 번만 로그인합니다.
 
-Grafana 앞에 ALB 의 `authenticate-cognito` 를 둔 것은 Grafana 화면이 인터넷에 직접 열리지 않게 하려는 것이다. 풀에 없는 사람은 Grafana 의 로그인 화면조차 볼 수 없다. 다만 ALB 인증만으로는 Grafana 가 누가 들어왔는지, 어떤 역할인지 모른다. 그래서 Grafana 도 같은 풀로 generic OAuth 로그인을 한다. 두 클라이언트가 같은 풀의 세션을 쓰므로 ALB 에서 로그인한 사람에게 Cognito 가 비밀번호를 다시 묻지 않는다. Grafana 는 `AUTO_LOGIN` 이 켜져 있어 사용자는 로그인을 한 번 하는 것으로 느낀다.
+ALB용 클라이언트의 secret은 ALB가 Cognito에서 직접 읽으므로 따로 저장하지 않습니다. Grafana용 클라이언트의 secret은 Secrets Manager에 넣고 obs 태스크가 읽습니다.
 
-ALB 용 클라이언트의 secret 은 ALB 가 Cognito 에서 직접 읽으므로 어디에도 따로 저장하지 않는다. Grafana 용 클라이언트의 secret 은 Secrets Manager 에 넣고 obs 태스크 실행 역할이 이름 규칙으로 읽는다.
+### 권한은 Cognito 그룹으로 정합니다
 
-### 역할은 Cognito 그룹으로 정한다
+`users.sops.yml`의 `admin` 목록과 `editor` 목록에 적은 사용자는 각각 `grafana-admin` 그룹과 `grafana-editor` 그룹에 들어가고, `viewer` 목록에 적은 사용자는 그룹 없이 만들어집니다. Grafana는 로그인할 때마다 ID 토큰의 그룹을 Admin, Editor, Viewer 역할로 바꿉니다([LGTM](monitoring-lgtm)). 역할을 Grafana 화면에서 손으로 바꾸지 않고 파일에서 정하므로, 누가 어떤 권한을 받았는지가 PR 기록에 남습니다.
 
-ID 토큰의 `cognito:groups` 를 Grafana 가 로그인할 때마다 역할로 바꾼다([LGTM](monitoring-lgtm) 의 `GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH`).
+### 사용자 목록은 공개 저장소에 두되 이메일은 드러내지 않습니다
 
-| `users.sops.yml` 키 | Cognito 그룹 | Grafana 역할 |
-| --- | --- | --- |
-| `admin` | `grafana-admin` | Admin |
-| `editor` | `grafana-editor` | Editor (Explore 사용) |
-| `viewer` | 없음 | Viewer |
+저장소와 Atlantis의 plan 댓글은 모두 공개되어 있습니다. 그래서 `users.sops.yml`을 [KMS](aws-kms) 키로 암호화하고, 사용자 리소스의 키에는 이메일 대신 이메일 해시의 앞 16자리를 씁니다. 이메일 값은 sensitive로 넘기므로 plan에는 해시만 보입니다.
 
-역할을 Grafana 안에서 손으로 바꾸지 않고 파일에서 정하므로, 누가 어떤 권한을 갖는지는 PR 기록에 남는다.
+파일 형식과 이메일 형식과 역할 중복은 plan 단계의 precondition이 검사합니다. Cognito가 apply 도중에 잘못된 값을 거부하면 일부 사용자만 만들어지고 초대 메일이 이미 나가 버리기 때문입니다. 평문 이메일은 비공개 S3에 있는 상태 파일에만 남으며, 이것은 Cognito 사용자 리소스의 특성상 피할 수 없습니다.
 
-### 사용자 목록은 공개 저장소에 두되 이메일은 드러내지 않는다
+### 로그인 화면에는 Cognito 기본 도메인을 씁니다
 
-저장소도, Atlantis 의 plan 댓글도 공개다. 그래서 이메일이 어디에도 평문으로 찍히지 않게 몇 가지를 맞췄다.
+사용자 지정 도메인을 쓰면 인증서와 DNS 레코드를 더 관리해야 합니다. 운영자 몇 명만 보는 로그인 화면이므로 인증서가 필요 없는 기본 도메인으로 충분합니다.
 
-- `users.sops.yml` 은 [KMS](aws-kms) 의 common 키로 암호화한다. sops 는 값만 암호화하고 키는 평문으로 두므로 이메일은 반드시 목록의 값으로 적는다. `admin`, `editor`, `viewer` 키만 평문으로 보인다.
-- `aws_cognito_user` 의 `for_each` 키는 이메일의 SHA-256 앞 16자리다. 아이디와 이메일 속성은 `sensitive` 로 넘기므로 plan 에는 해시와 `(sensitive value)` 만 보인다.
-- 형식 검사(최상위 키, 이메일 형식, 역할 중복)는 `terraform_data.users_file_check` 의 precondition 이 plan 단계에서 한다. 오류 메시지에는 개수만 적고 이메일은 적지 않는다. Cognito 가 apply 도중 잘못된 값을 거부하면 일부 사용자만 만들어지고 메일이 나가 버리므로, 미리 막는 편이 낫다.
+## 다른 스택과의 관계
 
-평문 이메일은 비공개 S3 의 상태 파일에만 남는다. Cognito 사용자 리소스가 아이디를 상태에 저장하므로 이것은 피할 수 없다.
+이 스택은 다른 스택의 상태를 읽지 않습니다. 사용자 풀과 클라이언트 ID와 Grafana 클라이언트의 secret ARN을 출력하고, [LGTM](monitoring-lgtm) 스택이 이 값으로 ALB 리스너 규칙과 Grafana의 OAuth 설정을 만듭니다.
 
-### 로그인 화면은 Cognito 기본 도메인을 쓴다
+## 운영할 때 주의할 점
 
-`<접두사>.auth.<리전>.amazoncognito.com` 형태의 기본 도메인은 인증서가 필요 없다. 사용자 지정 도메인을 쓰면 인증서와 DNS 레코드를 더 관리해야 하는데, 운영자 몇 명이 보는 로그인 화면이라 그럴 이유가 없다.
-
-## 다른 스택과의 연결
-
-- 읽는 것: 없다. `grafana_domain_name` 은 변수로 받는다. [ACM](aws-acm) 과 같은 2층이라 원격 상태로 읽지 않는다.
-- 내보내는 것: [LGTM](monitoring-lgtm) 이 읽는다.
-
-| output | 쓰는 곳 |
-| --- | --- |
-| `user_pool_arn`, `alb_client_id`, `domain` | ALB 리스너 규칙의 `authenticate_cognito` |
-| `grafana_client_id`, `auth_base_url` | Grafana generic OAuth 설정 |
-| `issuer_url` | 지금 읽는 곳은 없다 |
-| `grafana_client_secret_arn` | Grafana 컨테이너의 `GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET` |
-
-## 운영 메모
-
-- 사용자를 더하거나 빼려면 `sops terraform/aws/cognito/grandis-nova/ap-northeast-2/users.sops.yml` 로 고친 뒤 PR 을 올리고 apply 한다. 더하면 임시 비밀번호 메일이 가고, 빼면 계정이 지워진다.
-- `users.sops.yml` 을 풀려면 KMS 복호화 권한이 필요하다. 로컬의 읽기 전용 역할에는 이 권한이 없으므로 이 스택은 Atlantis 나 관리자만 plan 할 수 있다.
-- `grafana_domain_name` 은 ACM 스택에도 같은 값이 있다. 바꿀 때 두 곳을 함께 고친다. 콜백 주소(`/oauth2/idpresponse`, `/login/generic_oauth`)가 이 값으로 만들어진다.
-- 사용자 풀은 `deletion_protection = "ACTIVE"` 다. 지우면 사용자와 그룹이 모두 사라지므로 교체가 필요한 변경(예: `username_attributes`)은 apply 가 실패한다. 풀을 다시 만들면 사용자도 다시 만들어야 하므로 그런 변경은 피한다.
-- 앱 클라이언트를 다시 만들면 secret 이 바뀐다. Secrets Manager 값은 Terraform 이 따라 갱신하지만, Grafana 태스크는 새로 띄워야 새 값을 읽는다.
+- 사용자를 더하거나 빼려면 `sops`로 `users.sops.yml`을 고친 뒤 PR을 올리고 apply합니다. 더하면 임시 비밀번호 메일이 가고, 빼면 계정이 지워집니다.
+- 파일을 풀려면 KMS 복호화 권한이 필요합니다. 로컬의 읽기 전용 역할에는 이 권한이 없으므로, 이 스택은 Atlantis나 관리자만 plan할 수 있습니다.
+- `grafana_domain_name`은 [ACM](aws-acm) 스택에도 같은 값으로 들어 있으므로 바꿀 때 두 곳을 함께 고칩니다.
+- 사용자 풀은 삭제 보호가 켜져 있어서, 풀을 교체해야 하는 변경은 apply가 실패합니다. 앱 클라이언트를 다시 만들면 secret이 바뀌므로 Grafana 태스크를 새로 띄워야 합니다.
